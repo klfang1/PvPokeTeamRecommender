@@ -1,5 +1,4 @@
 import requests
-from collections import Counter
 
 class Move:
     def __init__(self, name, power, energy_delta, cooldown, move_type):
@@ -15,10 +14,8 @@ class Move:
             f"(Type: {self.move_type}, "
             f"Power: {self.power}, "
             f"Energy: {self.energy_delta}, "
-            f"Cooldown: {self.cooldown}ms)"
+            f"Cooldown: {self.cooldown * 0.5}ms)"
         )
-
-
 
 class Pokemon:
     def __init__(self, name, attack, defense, hp, types, fast_move, charge_moves):
@@ -30,18 +27,11 @@ class Pokemon:
         self.fast_move = fast_move
         self.charge_moves = charge_moves
 
-        self.energy = 0
-        self.current_hp = hp
-
-    def reset(self):
-        self.energy = 0
-        self.current_hp = self.hp
-
     def __str__(self):
         return (
             f"{self.name:<12} "
             f"{'/'.join(self.types):<15} | "
-            f"ATK {self.attack:<6} DEF {self.defense:<6} HP {self.current_hp}/{self.hp} | "
+            f"ATK {self.attack:<6} DEF {self.defense:<6} HP {self.hp} | "
             f"Fast: {self.fast_move.name} | "
             f"Charged: {[m.name for m in self.charge_moves]}"
         )
@@ -55,6 +45,23 @@ def normalize_move_name(name):
             .replace("’", "")
             .replace("'", "")
     )
+
+def is_hidden_power(move_id):
+    return move_id.startswith("HIDDEN_POWER_") or move_id == "HIDDEN_POWER"
+
+# Resolve PvPoke move naming issues
+def resolve_pvpoke_move(move_id: str, canonical_moves: set[str]) -> str:
+    if is_hidden_power(move_id):
+        return move_id
+    tokens = move_id.upper().split("_")
+
+    # Try longest suffix first
+    for i in range(len(tokens)):
+        candidate = "_".join(tokens[i:])
+        if candidate in canonical_moves:
+            return candidate
+
+    raise KeyError(f"Could not resolve PvPoke move: {move_id}")
 
 LEAGUE_MAP = {
         "great": 1500,
@@ -75,7 +82,7 @@ species_types = {
 # Get pokemon fast move info from PoGo API
 PVP_FM_URL = "https://pogoapi.net/api/v1/pvp_fast_moves.json"
 pvpFastMoves = requests.get(PVP_FM_URL, headers=HEADERS).json()
-fast_moves = {
+FAST_MOVES = {
     normalize_move_name(m["name"]): {
         "type": m["type"],
         "power": m["power"],
@@ -84,11 +91,10 @@ fast_moves = {
     }
     for m in pvpFastMoves
 }
-
 # Get pokemon charged move info from PoGo API 
 PVP_C_URL = "https://pogoapi.net/api/v1/pvp_charged_moves.json"
 pvpChargedMoves = requests.get(PVP_C_URL, headers=HEADERS).json()
-charged_moves = {
+CHARGED_MOVES = {
     normalize_move_name(m["name"]): {
         "type": m["type"],
         "power": m["power"],
@@ -98,24 +104,45 @@ charged_moves = {
     for m in pvpChargedMoves
 }
 
+def createMove(moveName, isFastMove):
+    if isFastMove:
+        fastMoveName = resolve_pvpoke_move(moveName, FAST_MOVES)
+        if is_hidden_power(fastMoveName):
+            x = Move(fastMoveName, FAST_MOVES["HIDDEN_POWER"]["power"], FAST_MOVES["HIDDEN_POWER"]["energy"], FAST_MOVES["HIDDEN_POWER"]["turn_duration"], moveName.lower().split("_")[-1].capitalize())
+            print(x)
+            return x
+        else:
+            return Move(fastMoveName, FAST_MOVES[fastMoveName]["power"], FAST_MOVES[fastMoveName]["energy"], FAST_MOVES[fastMoveName]["turn_duration"], FAST_MOVES[fastMoveName]["type"])
+    chargedMoveName = resolve_pvpoke_move(moveName, CHARGED_MOVES)
+    return Move(chargedMoveName, CHARGED_MOVES[chargedMoveName]["power"], CHARGED_MOVES[chargedMoveName]["energy"], CHARGED_MOVES[chargedMoveName]["turn_duration"], CHARGED_MOVES[chargedMoveName]["type"])
+
 # Create a Pokemon object using the info from PvPoke
 def createPokemon(p):
-    fastMove = Move(p["moveset"][0], fast_moves[p["moveset"][0]]["power"], fast_moves[p["moveset"][0]]["energy"], fast_moves[p["moveset"][0]]["turn_duration"], fast_moves[p["moveset"][0]]["type"])
+    isFastMove = True
     chargedMoves = []
-    if p["moveset"][1] in charged_moves:
-        chargedMoves.append(Move(p["moveset"][1], charged_moves[p["moveset"][1]]["power"], charged_moves[p["moveset"][1]]["energy"], charged_moves[p["moveset"][1]]["turn_duration"], charged_moves[p["moveset"][1]]["type"]))
-    if p["moveset"][2] in charged_moves:
-        chargedMoves.append(Move(p["moveset"][2], charged_moves[p["moveset"][2]]["power"], charged_moves[p["moveset"][2]]["energy"], charged_moves[p["moveset"][2]]["turn_duration"], charged_moves[p["moveset"][2]]["type"]))
+    for move in p["moveset"]:
+        if isFastMove:
+            fastMove = createMove(move, isFastMove)
+            isFastMove = False
+        else:
+            if move in CHARGED_MOVES:
+                chargedMoves.append(createMove(move, isFastMove)) 
     return Pokemon(p["speciesId"], p["stats"]["atk"], p["stats"]["def"], p["stats"]["hp"], species_types[p["speciesId"]], fastMove, chargedMoves)
 
-# Get top 50 pokemon from PvPoke league ranking json
-def getTop50MetaPokemonList(league):
+# Get user's pokemon team info and the info for the top 50 pokemon from PvPoke league ranking json
+def getMetaAndTeamList(league, team):
     url = f"https://pvpoke.com/data/rankings/all/overall/rankings-{LEAGUE_MAP[league]}.json"
     rankings = requests.get(url).json()   
     top50List = []
-    for p in rankings[:50]:
-        top50List.append(createPokemon(p))
-    return top50List
+    teamList = []
+    for num, pokemon in enumerate(rankings):
+        if num < 50:
+            top50List.append(createPokemon(pokemon))
+        if pokemon["speciesId"] in team:
+            teamList.append(createPokemon(pokemon))
+        if len(team) == len(teamList) and num >= 50:
+            break
+    return top50List, teamList
 
 # Get the type effectiveness for all types from PoGo API
 def getTypeEffectivenessMatchups():
