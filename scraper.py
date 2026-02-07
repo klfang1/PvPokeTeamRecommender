@@ -1,6 +1,67 @@
 import requests
 from collections import Counter
 
+class Move:
+    def __init__(self, name, power, energy_delta, cooldown, move_type):
+        self.name = name
+        self.power = power
+        self.energy_delta = energy_delta
+        self.cooldown = cooldown
+        self.move_type = move_type
+    
+    def __str__(self):
+        return (
+            f"{self.name} "
+            f"(Type: {self.move_type}, "
+            f"Power: {self.power}, "
+            f"Energy: {self.energy_delta}, "
+            f"Cooldown: {self.cooldown}ms)"
+        )
+
+
+
+class Pokemon:
+    def __init__(self, name, attack, defense, hp, types, fast_move, charge_moves):
+        self.name = name
+        self.attack = attack
+        self.defense = defense
+        self.hp = hp
+        self.types = types
+        self.fast_move = fast_move
+        self.charge_moves = charge_moves
+
+        self.energy = 0
+        self.current_hp = hp
+
+    def reset(self):
+        self.energy = 0
+        self.current_hp = self.hp
+
+    def __str__(self):
+        return (
+            f"{self.name:<12} "
+            f"{'/'.join(self.types):<15} | "
+            f"ATK {self.attack:<6} DEF {self.defense:<6} HP {self.current_hp}/{self.hp} | "
+            f"Fast: {self.fast_move.name} | "
+            f"Charged: {[m.name for m in self.charge_moves]}"
+        )
+
+# Normalize move names from PoGo API to PvPoke
+def normalize_move_name(name):
+    return (
+        name.upper()
+            .replace(" ", "_")
+            .replace("-", "_")
+            .replace("’", "")
+            .replace("'", "")
+    )
+
+LEAGUE_MAP = {
+        "great": 1500,
+        "ultra": 2500,
+        "master": 10000
+    }
+
 HEADERS = {
     "User-Agent": "Mozilla/5.0"
 }
@@ -11,43 +72,53 @@ species_types = {
     p["speciesId"]: p["types"]
     for p in gamemaster["pokemon"]
 }
-
-# Get top 50 pokemon from PvPoke league ranking json and the typing frequency
-BASE = "https://pvpoke.com/data/rankings/all/overall"
-CP_MAP = {
-    "great": 1500,
-    "ultra": 2500,
-    "master": 10000
+# Get pokemon fast move info from PoGo API
+PVP_FM_URL = "https://pogoapi.net/api/v1/pvp_fast_moves.json"
+pvpFastMoves = requests.get(PVP_FM_URL, headers=HEADERS).json()
+fast_moves = {
+    normalize_move_name(m["name"]): {
+        "type": m["type"],
+        "power": m["power"],
+        "energy": m["energy_delta"],
+        "turn_duration": m["turn_duration"]
+    }
+    for m in pvpFastMoves
 }
 
-league = "ultra"
-url = f"{BASE}/rankings-{CP_MAP[league]}.json"
-rankings = requests.get(url).json()
-type_counts = Counter()
+# Get pokemon charged move info from PoGo API 
+PVP_C_URL = "https://pogoapi.net/api/v1/pvp_charged_moves.json"
+pvpChargedMoves = requests.get(PVP_C_URL, headers=HEADERS).json()
+charged_moves = {
+    normalize_move_name(m["name"]): {
+        "type": m["type"],
+        "power": m["power"],
+        "energy": m["energy_delta"],
+        "turn_duration": m["turn_duration"]
+    }
+    for m in pvpChargedMoves
+}
 
-for p in rankings[:50]:
-    sid = p["speciesId"]
-    p["types"] = species_types.get(sid, [])
-    # print(p["speciesName"], p["types"])
-    type_counts.update(p["types"])
+# Create a Pokemon object using the info from PvPoke
+def createPokemon(p):
+    fastMove = Move(p["moveset"][0], fast_moves[p["moveset"][0]]["power"], fast_moves[p["moveset"][0]]["energy"], fast_moves[p["moveset"][0]]["turn_duration"], fast_moves[p["moveset"][0]]["type"])
+    chargedMoves = []
+    if p["moveset"][1] in charged_moves:
+        chargedMoves.append(Move(p["moveset"][1], charged_moves[p["moveset"][1]]["power"], charged_moves[p["moveset"][1]]["energy"], charged_moves[p["moveset"][1]]["turn_duration"], charged_moves[p["moveset"][1]]["type"]))
+    if p["moveset"][2] in charged_moves:
+        chargedMoves.append(Move(p["moveset"][2], charged_moves[p["moveset"][2]]["power"], charged_moves[p["moveset"][2]]["energy"], charged_moves[p["moveset"][2]]["turn_duration"], charged_moves[p["moveset"][2]]["type"]))
+    return Pokemon(p["speciesId"], p["stats"]["atk"], p["stats"]["def"], p["stats"]["hp"], species_types[p["speciesId"]], fastMove, chargedMoves)
 
-del type_counts["none"]
-print(type_counts)
+# Get top 50 pokemon from PvPoke league ranking json
+def getTop50MetaPokemonList(league):
+    url = f"https://pvpoke.com/data/rankings/all/overall/rankings-{LEAGUE_MAP[league]}.json"
+    rankings = requests.get(url).json()   
+    top50List = []
+    for p in rankings[:50]:
+        top50List.append(createPokemon(p))
+    return top50List
 
-# USE PokeAPI to get type matchup info and get counts of favorable matchup types subtracted by unfavorable matchup types
-POKEAPI_TYPE_URL = "https://pokeapi.co/api/v2/type/"
-matchup_counts = Counter()
-
-for type in type_counts:
-    type_info = requests.get(POKEAPI_TYPE_URL + type).json()["damage_relations"]
-    for t in type_info["double_damage_from"]:
-        matchup_counts.update([t['name']])
-        matchup_counts[t['name']] += type_counts[type] - 1
-    for t in type_info["half_damage_from"]:
-        matchup_counts.update([t['name']])
-        matchup_counts[t['name']] -= type_counts[type] + 1
-    for t in type_info["no_damage_from"]:
-        matchup_counts.update([t['name']])
-        matchup_counts[t['name']] -= type_counts[type] + 1
-
-print(matchup_counts)
+# Get the type effectiveness for all types from PoGo API
+def getTypeEffectivenessMatchups():
+    url = "https://pogoapi.net/api/v1/type_effectiveness.json"
+    rawTypeData = requests.get(url).json()
+    return rawTypeData
